@@ -1,0 +1,108 @@
+# Reusable workflow: builds a linux/amd64 Docker image.
+#   push: false (pull requests): build only, no secret, nothing published.
+#   push: true (main): build and push <image>:latest and <image>:<full commit SHA>, with the
+#   org.opencontainers.image.revision label, in the caller's "production" environment, which
+#   holds DOCKERHUB_USERNAME and DOCKERHUB_TOKEN and only accepts the main branch.
+# The server pulls :latest within 5 minutes: pushing is deploying.
+name: Docker image
+
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: "Docker Hub repository, e.g. m0ii0m69/clicker-backend"
+        required: true
+        type: string
+      context:
+        description: "Build context, relative to the repository root"
+        required: false
+        type: string
+        default: "."
+      dockerfile:
+        description: "Dockerfile path; empty means <context>/Dockerfile"
+        required: false
+        type: string
+        default: ""
+      build-args:
+        description: "Build arguments, one KEY=value per line. Never secrets: pass vars only."
+        required: false
+        type: string
+        default: ""
+      push:
+        description: "Push the image (main only)"
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  build:
+    name: build
+    if: ${{ !inputs.push }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          platforms: linux/amd64
+          push: false
+          build-args: ${{ inputs.build-args }}
+          cache-from: type=gha,scope=${{ inputs.image }}
+
+  push:
+    name: push
+    if: ${{ inputs.push }}
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - name: Refuse anything but main
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::Images are only pushed from main (got $REF)."
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        id: meta
+        with:
+          images: ${{ inputs.image }}
+          tags: |
+            type=raw,value=latest
+            type=sha,format=long,prefix=
+
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          platforms: linux/amd64
+          push: true
+          build-args: ${{ inputs.build-args }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ inputs.image }}
+          cache-to: type=gha,mode=max,scope=${{ inputs.image }}

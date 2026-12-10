@@ -1,0 +1,39 @@
+# Reusable workflow: checks that the pull request title follows Conventional Commits.
+# The title becomes the squash commit on main, so it is the only message that is checked.
+# Call it from ci.yml on pull_request events only.
+name: PR title
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  pr-title:
+    name: pr-title
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Check the title
+        env:
+          # Untrusted input: read it from the environment, never inline it in the script.
+          TITLE: ${{ github.event.pull_request.title }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          types='build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test'
+          re="^(${types})(\([a-z0-9-]+\))?!?: [a-z0-9\`].*[^. ]\$"
+          if [ -z "$TITLE" ]; then
+            echo "::error::No pull request title: call this workflow on pull_request events only."
+            exit 1
+          fi
+          if ! [[ $TITLE =~ $re ]]; then
+            echo "::error::\"$TITLE\" does not follow Conventional Commits: <type>(<scope>)!: <description>"
+            echo "Types: ${types//|/, }. Scope optional, lowercase. Description lowercase, imperative, no final period."
+            exit 1
+          fi
+          # Dependabot writes its own titles, which can run longer (package name, versions, directory).
+          if [ "$AUTHOR" != "dependabot[bot]" ] && [ ${#TITLE} -gt 72 ]; then
+            echo "::error::Title is ${#TITLE} characters long, 72 at most."
+            exit 1
+          fi
+          echo "OK: $TITLE"

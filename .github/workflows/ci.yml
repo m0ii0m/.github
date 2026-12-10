@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pr-title:
+    if: github.event_name == 'pull_request'
+    # This repository checks its own titles with the workflow it ships.
+    uses: ./.github/workflows/pr-title.yml
+    permissions: {}
+
+  checks:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: YAML syntax
+        # Ruby and its YAML library ship with the runner image: nothing to install.
+        run: ruby -ryaml -e 'ARGV.each { |f| YAML.load_file(f) }; puts "#{ARGV.size} files OK"' .github/*.yml .github/workflows/*.yml
+
+      - name: Actions pinned by full SHA
+        run: |
+          bad=$(grep -nE '^\s*-?\s*uses:\s' .github/workflows/*.yml \
+            | grep -vE 'uses:\s+\./' \
+            | grep -vE 'uses:\s+[^@ ]+@[0-9a-f]{40}\s+#\s+v[0-9]' || true)
+          if [ -n "$bad" ]; then
+            echo "::error::Every action must be pinned by full SHA followed by '# vX.Y.Z':"
+            echo "$bad"
+            exit 1
+          fi
+
+  ci-ok:
+    name: CI ok
+    if: always()
+    needs: [pr-title, checks]
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
